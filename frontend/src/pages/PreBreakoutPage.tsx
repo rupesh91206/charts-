@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import CustomSelect from '../components/CustomSelect';
 
 const ML_BASE = import.meta.env.VITE_ML_BASE || 'http://127.0.0.1:8003';
 
@@ -181,11 +182,15 @@ export default function PreBreakoutPage() {
       {/* Scanner Controls */}
       <div className="card" style={{ display: 'grid', gridTemplateColumns: '100px 110px 110px 110px 120px auto auto', gap: '0.75rem', alignItems: 'end' }}>
         <div>
-          <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Exchange</label>
-          <select value={exchange} onChange={(e) => setExchange(e.target.value)}>
-            <option value="NSE">NSE</option>
-            <option value="BSE">BSE</option>
-          </select>
+          <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block', marginBottom: '0.3rem' }}>Exchange</label>
+          <CustomSelect
+            value={exchange}
+            onChange={setExchange}
+            options={[
+              { value: 'NSE', label: 'NSE' },
+              { value: 'BSE', label: 'BSE' },
+            ]}
+          />
         </div>
         <div>
           <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Stocks (0=All)</label>

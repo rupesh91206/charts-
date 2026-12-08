@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { apiFetch } from '../api';
+import CustomSelect from '../components/CustomSelect';
 
 const ML_BASE = import.meta.env.VITE_ML_BASE || 'http://127.0.0.1:8003';
 
@@ -123,19 +124,27 @@ export default function DashboardPage() {
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr auto', gap: '0.85rem', alignItems: 'end' }}>
           <div>
             <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.3rem' }}>Exchange</label>
-            <select value={exchange} onChange={(e) => setExchange(e.target.value)}>
-              <option value="NSE">NSE</option>
-              <option value="BSE">BSE</option>
-            </select>
+            <CustomSelect
+              value={exchange}
+              onChange={setExchange}
+              options={[
+                { value: 'NSE', label: 'NSE' },
+                { value: 'BSE', label: 'BSE' },
+              ]}
+            />
           </div>
           <div>
             <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.3rem' }}>Timeframe</label>
-            <select value={timeframe} onChange={(e) => setTimeframe(e.target.value)}>
-              <option value="1d">Daily (1d)</option>
-              <option value="1wk">Weekly (1wk)</option>
-              <option value="30m">30 min</option>
-              <option value="15m">15 min</option>
-            </select>
+            <CustomSelect
+              value={timeframe}
+              onChange={setTimeframe}
+              options={[
+                { value: '1d', label: 'Daily (1d)' },
+                { value: '1wk', label: 'Weekly (1wk)' },
+                { value: '30m', label: '30 min' },
+                { value: '15m', label: '15 min' },
+              ]}
+            />
           </div>
           <div>
             <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.3rem' }}>Scan Batch Size</label>
