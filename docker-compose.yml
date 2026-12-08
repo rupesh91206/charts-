@@ -1,0 +1,63 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-charts_ai}
+      POSTGRES_USER: ${POSTGRES_USER:-charts_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rupesh}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-charts_user} -d ${POSTGRES_DB:-charts_ai}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  ml-service:
+    build: ./ml-service
+    environment:
+      ML_SERVICE_API_KEY: ${ML_SERVICE_API_KEY:-change_me_ml_internal_secret}
+      MODEL_ARTIFACTS_DIR: /shared/models
+      RENDERED_CHARTS_DIR: /shared/rendered_charts
+    ports:
+      - "8001:8001"
+    volumes:
+      - shared_data:/shared
+
+  backend:
+    build: ./backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ml-service:
+        condition: service_started
+    environment:
+      RUST_PORT: 8080
+      DATABASE_URL: postgres://${POSTGRES_USER:-charts_user}:${POSTGRES_PASSWORD:-rupesh}@postgres:5432/${POSTGRES_DB:-charts_ai}
+      JWT_SECRET: ${JWT_SECRET:-change_me_to_at_least_64_characters_long_random_secret_key_for_hs256_signing}
+      ML_SERVICE_URL: http://ml-service:8001
+      ML_SERVICE_API_KEY: ${ML_SERVICE_API_KEY:-change_me_ml_internal_secret}
+      UPLOAD_DIR: /shared/uploads
+      MARKET_DATA_DEFAULT_PROVIDER: ${MARKET_DATA_DEFAULT_PROVIDER:-KITE_CONNECT}
+      KITE_API_KEY: ${KITE_API_KEY:-}
+      KITE_ACCESS_TOKEN: ${KITE_ACCESS_TOKEN:-}
+      UPSTOX_ACCESS_TOKEN: ${UPSTOX_ACCESS_TOKEN:-}
+      ANGEL_API_KEY: ${ANGEL_API_KEY:-}
+      ANGEL_JWT_TOKEN: ${ANGEL_JWT_TOKEN:-}
+    ports:
+      - "8080:8080"
+    volumes:
+      - shared_data:/shared
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      - backend
+    ports:
+      - "5173:80"
+
+volumes:
+  pgdata:
+  shared_data:

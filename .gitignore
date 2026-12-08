@@ -1,0 +1,31 @@
+# Environments
+.env
+*.local
+
+# Rust
+backend-rust/target/
+backend/target/
+
+# Python / ML
+ml-service/.venv/
+ml-service/__pycache__/
+ml-service/**/__pycache__/
+ml-service/artifacts/
+ml-service/uploads/
+*.pyc
+*.pt
+*.pth
+
+# React / Node
+frontend-react/node_modules/
+frontend-react/dist/
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+
+# Local runtime logs
+*.log
+
+# Uploads & Data
+data/
+uploads/
