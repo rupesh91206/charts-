@@ -552,11 +552,30 @@ async fn list_model_versions(
 
 async fn get_providers(State(st): State<AppState>) -> Result<Json<Value>, ApiError> {
     let active = st.active_provider.read().await.clone();
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM stock_master WHERE is_active = TRUE")
+    let mut count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM stock_master WHERE is_active = TRUE")
         .fetch_one(&st.db)
         .await?;
+    if count == 0 && active.eq_ignore_ascii_case("UPSTOX") {
+        if let Ok(resp) = st.http
+            .get(format!("{}/api/v1/upstox/universe?exchange=NSE&count_only=true", st.config.ml_service_url))
+            .send()
+            .await
+        {
+            if let Ok(v) = resp.json::<Value>().await {
+                if let Some(c) = v["count"].as_i64() {
+                    count = c;
+                }
+            }
+        }
+    }
+    let mut cfg = st.config.clone();
+    if cfg.upstox_access_token.is_empty() {
+        let _ = dotenvy::dotenv();
+        let _ = dotenvy::from_filename("../.env");
+        cfg.upstox_access_token = std::env::var("UPSTOX_ACCESS_TOKEN").unwrap_or_default();
+    }
     Ok(Json(json!({
-        "providers": market::list_providers(&st.config, &active),
+        "providers": market::list_providers(&cfg, &active),
         "universeCount": count
     })))
 }
@@ -575,7 +594,30 @@ struct SyncQuery {
 async fn sync_universe(State(st): State<AppState>, Query(q): Query<SyncQuery>) -> Result<Json<Value>, ApiError> {
     let exch = q.exchange.unwrap_or_else(|| "ALL".into());
     let active = st.active_provider.read().await.clone();
-    let instruments = market::fetch_universe(&st.http, &st.config, &active, &exch).await?;
+    let instruments = if active.eq_ignore_ascii_case("UPSTOX") {
+        let resp = st.http
+            .get(format!("{}/api/v1/upstox/universe?exchange={}", st.config.ml_service_url, exch))
+            .send()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("ML service Upstox universe error: {e}")))?;
+        let body: Value = resp.json().await.map_err(|e| ApiError::unavailable(format!("Invalid Upstox universe JSON: {e}")))?;
+        body["instruments"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|item| {
+                Some(market::StockInstrument {
+                    symbol: item["symbol"].as_str()?.to_string(),
+                    company_name: item["company_name"].as_str().unwrap_or("").to_string(),
+                    exchange: item["exchange"].as_str().unwrap_or("NSE").to_string(),
+                    instrument_token: item["instrument_key"].as_str()?.to_string(),
+                })
+            })
+            .collect()
+    } else {
+        market::fetch_universe(&st.http, &st.config, &active, &exch).await?
+    };
     let mut synced = 0i64;
     for inst in &instruments {
         sqlx::query(

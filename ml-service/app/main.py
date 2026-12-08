@@ -184,6 +184,20 @@ def upstox_latest_scan() -> Dict[str, Any]:
         return json.load(f)
 
 
+@app.get("/api/v1/upstox/universe")
+def upstox_universe(exchange: str = "NSE", count_only: bool = False) -> Dict[str, Any]:
+    try:
+        exchanges = ["NSE", "BSE"] if exchange.upper() == "ALL" else [exchange.upper()]
+        items: List[Dict[str, Any]] = []
+        for ex in exchanges:
+            items.extend(get_upstox_universe(ex))
+        if count_only:
+            return {"exchange": exchange.upper(), "count": len(items), "instruments": []}
+        return {"exchange": exchange.upper(), "count": len(items), "instruments": items}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Upstox universe fetch failed: {exc}") from exc
+
+
 @app.get("/api/v1/upstox/ltp-batch")
 def upstox_ltp_batch(exchange: str = "NSE", limit: int = 50) -> Dict[str, Any]:
     try:
