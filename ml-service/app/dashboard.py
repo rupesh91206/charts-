@@ -108,8 +108,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <span class="badge b-blue" style="margin-left:0.5rem;">Siamese Model v1 · NSE</span>
     </div>
     <div style="display:flex;gap:0.6rem;">
-      <button class="btn" id="btnViewTable" onclick="setView('table')">Table View</button>
+      <button class="btn" id="btnViewTable" onclick="setView('table')">Trained Table</button>
       <button class="btn" id="btnViewGrid" onclick="setView('grid')">Chart Grid</button>
+      <button class="btn" id="btnViewUpstox" onclick="loadUpstoxView()">Live Upstox Scan</button>
       <button class="btn btn-primary" onclick="exportCsv()">Export CSV</button>
     </div>
   </header>
@@ -180,7 +181,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
     </div>
   </div>
-
+  <footer style="max-width:1420px;margin:0 auto;padding:1rem 1.5rem 2rem;color:var(--muted);font-size:0.78rem;border-top:1px solid var(--border);">
+    <strong>Risk Disclaimer:</strong> This platform is for research and educational pattern analysis only. Similarity scores and pre-breakout readiness metrics are statistical outputs, not investment advice or guarantees of future returns. Always perform your own due diligence.
+  </footer>
   <script>
     let report = null;
     let filtered = [];
@@ -238,6 +241,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     }
 
     function chartUrl(stock) {
+      if (stock.source === '8_th.zip') {
+        const idx = String(stock.page - 20).padStart(2, '0');
+        return `/api/v1/trained-charts/8TH_${idx}_chart.png`;
+      }
       const page = String(stock.page).padStart(2, '0');
       return `/api/v1/trained-charts/${page}_${stock.symbol}_chart.png`;
     }
@@ -396,6 +403,58 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       a.href = URL.createObjectURL(blob);
       a.download = 'stocks_pattern_similarity.csv';
       a.click();
+    }
+
+    async function loadUpstoxView() {
+      const container = document.getElementById('listContainer');
+      container.innerHTML = '<p style="color:var(--muted);">Loading latest live Upstox NSE scan...</p>';
+      const res = await fetch('/api/v1/upstox/latest-scan');
+      const data = await res.json();
+      const rows = data.results || [];
+      if (rows.length === 0) {
+        container.innerHTML = '<p style="color:var(--muted);">No Upstox scan cached yet.</p>';
+        return;
+      }
+      container.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;">
+          <strong>Live Upstox ${data.exchange} (${data.scanned_stocks}/${data.universe_total} scanned)</strong>
+          <button class="btn btn-primary" onclick="triggerFreshUpstox()">Refresh Live Scan</button>
+        </div>
+        <table>
+          <thead><tr><th>Symbol</th><th>Company</th><th>Price</th><th>Vol %</th><th>Similarity</th></tr></thead>
+          <tbody>
+            ${rows.map(r => `
+              <tr onclick="inspectUpstox('${r.symbol}','${r.exchange}','${r.company_name.replace(/'/g, '')}',${r.current_price},${r.overall_similarity})">
+                <td><strong>${r.symbol}</strong></td>
+                <td style="font-size:0.78rem;">${r.company_name}</td>
+                <td>&#8377;${Number(r.current_price).toFixed(2)}</td>
+                <td>${r.volume_change_percent}%</td>
+                <td><span class="badge b-blue">${r.overall_similarity}%</span></td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      `;
+      const first = rows[0];
+      inspectUpstox(first.symbol, first.exchange, first.company_name, first.current_price, first.overall_similarity);
+    }
+
+    function inspectUpstox(sym, exch, name, price, sim) {
+      document.getElementById('inspectorCard').innerHTML = `
+        <h3 style="margin:0 0 0.25rem;">${sym} · ${exch} (Live Upstox)</h3>
+        <div style="font-size:0.82rem;color:var(--muted);margin-bottom:0.75rem;">${name} · &#8377;${Number(price).toFixed(2)} · Similarity: <strong>${sim}%</strong></div>
+        <img src="/api/v1/upstox/chart/${sym}_${exch}.png" style="width:100%;border-radius:8px;border:1px solid var(--border);" />
+      `;
+    }
+
+    async function triggerFreshUpstox() {
+      document.getElementById('listContainer').innerHTML = '<p style="color:var(--muted);">Fetching live NSE candles from Upstox...</p>';
+      await fetch('/api/v1/upstox/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ exchange: 'NSE', timeframe: '1d', limit: 30, min_similarity: 50 })
+      });
+      loadUpstoxView();
     }
 
     init();

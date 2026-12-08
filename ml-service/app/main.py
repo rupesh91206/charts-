@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import tempfile
+from contextlib import asynccontextmanager
+from datetime import datetime, time as dt_time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import numpy as np
 import torch
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
@@ -17,8 +21,51 @@ from .dashboard import DASHBOARD_HTML
 from .models import load_trained_model, preprocess_for_tensor, train_pattern_model
 from .preprocessing import extract_visual_features
 from .similarity import _similarity_band, render_ohlcv_chart_image, score_stock_batch
+from .prebreakout_discovery import DISCOVERY_REPORT_PATH, run_prebreakout_discovery
+from .prebreakout_scanner import (
+    PREBREAKOUT_CHARTS_DIR,
+    PREBREAKOUT_SCAN_PATH,
+    backtest_prebreakout_model,
+    scan_market_prebreakout,
+)
+from .upstox_scanner import LIVE_SCAN_PATH, RENDERED_UPSTOX_DIR, fetch_upstox_ltp_batch, get_upstox_universe, _load_upstox_token, run_live_upstox_scan
 
-app = FastAPI(title="AI Stock Pattern ML Service", version="1.0.0")
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def is_nse_market_hours(now_utc: Optional[datetime] = None) -> bool:
+    now_ist = (now_utc or datetime.now(timezone.utc)).astimezone(IST)
+    if now_ist.weekday() >= 5:  # Sat/Sun
+        return False
+    return dt_time(9, 15) <= now_ist.time() <= dt_time(15, 30)
+
+
+async def _market_hours_scheduler():
+    while True:
+        try:
+            if is_nse_market_hours():
+                await asyncio.to_thread(run_live_upstox_scan, "NSE", "1d", 100, 50.0)
+        except Exception:
+            pass
+        await asyncio.sleep(900)  # every 15 minutes during market hours
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    task = asyncio.create_task(_market_hours_scheduler())
+    try:
+        yield
+    finally:
+        task.cancel()
+
+
+app = FastAPI(title="AI Stock Pattern ML Service", version="1.0.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 def verify_api_key(x_ml_api_key: Optional[str] = Header(default=None)) -> None:
@@ -93,10 +140,130 @@ def get_trained_report() -> Dict[str, Any]:
 @app.get("/api/v1/trained-charts/{filename}")
 def get_trained_chart(filename: str) -> FileResponse:
     safe_name = os.path.basename(filename)
-    chart_path = Path(__file__).resolve().parent.parent / "data" / "stocks_pdf" / "charts" / safe_name
-    if not chart_path.exists():
-        raise HTTPException(status_code=404, detail=f"Chart image not found: {safe_name}")
-    return FileResponse(path=str(chart_path), media_type="image/png")
+    base_data = Path(__file__).resolve().parent.parent / "data"
+    for folder in (base_data / "stocks_pdf" / "charts", base_data / "8th_top_movers" / "charts"):
+        p = folder / safe_name
+        if p.exists():
+            return FileResponse(path=str(p), media_type="image/png")
+    raise HTTPException(status_code=404, detail=f"Chart image not found: {safe_name}")
+
+
+class UpstoxScanRequest(BaseModel):
+    exchange: str = "NSE"
+    timeframe: str = "1d"
+    limit: int = Field(default=40, ge=1, le=2500)
+    min_similarity: float = Field(default=60.0, ge=0.0, le=100.0)
+
+
+@app.post("/api/v1/upstox/scan")
+def upstox_live_scan(req: UpstoxScanRequest) -> Dict[str, Any]:
+    try:
+        return run_live_upstox_scan(
+            exchange=req.exchange,
+            timeframe=req.timeframe,
+            limit=req.limit,
+            min_similarity=req.min_similarity,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Upstox scan failed: {exc}") from exc
+
+
+@app.get("/api/v1/upstox/latest-scan")
+def upstox_latest_scan() -> Dict[str, Any]:
+    if not LIVE_SCAN_PATH.exists():
+        return {"provider": "UPSTOX", "scanned_stocks": 0, "matched_stocks": 0, "results": []}
+    with open(LIVE_SCAN_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+@app.get("/api/v1/upstox/ltp-batch")
+def upstox_ltp_batch(exchange: str = "NSE", limit: int = 50) -> Dict[str, Any]:
+    try:
+        token = _load_upstox_token()
+        universe = get_upstox_universe(exchange)[:limit]
+        keys = [u["instrument_key"] for u in universe]
+        prices = fetch_upstox_ltp_batch(keys, token)
+        return {"exchange": exchange, "market_open_ist": is_nse_market_hours(), "count": len(prices), "prices": prices}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Upstox LTP batch failed: {exc}") from exc
+
+
+@app.get("/api/v1/upstox/chart/{filename}")
+def upstox_candidate_chart(filename: str) -> FileResponse:
+    safe_name = os.path.basename(filename)
+    p = RENDERED_UPSTOX_DIR / safe_name
+    if not p.exists():
+        raise HTTPException(status_code=404, detail=f"Candidate chart not found: {safe_name}")
+    return FileResponse(path=str(p), media_type="image/png")
+
+
+@app.post("/api/v1/prebreakout/discover")
+def prebreakout_discover() -> Dict[str, Any]:
+    try:
+        return run_prebreakout_discovery()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Discovery failed: {exc}") from exc
+
+
+@app.get("/api/v1/prebreakout/report")
+def prebreakout_report() -> Dict[str, Any]:
+    if not DISCOVERY_REPORT_PATH.exists():
+        raise HTTPException(status_code=404, detail="Discovery report not found.")
+    with open(DISCOVERY_REPORT_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+class PreBreakoutScanRequest(BaseModel):
+    exchange: str = "NSE"
+    limit: int = Field(default=150, ge=0, le=5000)
+    min_readiness: float = Field(default=55.0, ge=0.0, le=100.0)
+    min_price: float = Field(default=20.0, ge=0.0)
+    min_avg_volume: float = Field(default=50000.0, ge=0.0)
+
+
+@app.post("/api/v1/prebreakout/scan")
+def prebreakout_scan(req: PreBreakoutScanRequest) -> Dict[str, Any]:
+    try:
+        return scan_market_prebreakout(
+            exchange=req.exchange,
+            limit=req.limit,
+            min_readiness=req.min_readiness,
+            min_price=req.min_price,
+            min_avg_volume=req.min_avg_volume,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Pre-breakout scan failed: {exc}") from exc
+
+
+@app.get("/api/v1/prebreakout/latest-scan")
+def prebreakout_latest_scan() -> Dict[str, Any]:
+    if not PREBREAKOUT_SCAN_PATH.exists():
+        return {"provider": "UPSTOX", "scanned_stocks": 0, "matched_count": 0, "results": []}
+    with open(PREBREAKOUT_SCAN_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+@app.get("/api/v1/prebreakout/chart/{filename}")
+def prebreakout_chart(filename: str) -> FileResponse:
+    safe_name = os.path.basename(filename)
+    p = PREBREAKOUT_CHARTS_DIR / safe_name
+    if not p.exists():
+        raise HTTPException(status_code=404, detail=f"Chart not found: {safe_name}")
+    return FileResponse(path=str(p), media_type="image/png")
+
+
+@app.post("/api/v1/prebreakout/backtest")
+def prebreakout_backtest(
+    min_readiness: float = 60.0,
+    transaction_cost_bps: float = 10.0,
+    slippage_bps: float = 5.0,
+) -> Dict[str, Any]:
+    try:
+        return backtest_prebreakout_model(min_readiness, transaction_cost_bps, slippage_bps)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Backtest failed: {exc}") from exc
 
 
 @app.post("/api/v1/score-image")

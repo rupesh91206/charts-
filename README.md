@@ -76,3 +76,7 @@ docker compose up --build
 - **React Frontend**: `http://localhost:5173`
 - **Rust Backend API**: `http://localhost:8080`
 - **Python ML Service & Dashboard**: `http://localhost:8001/dashboard`
+
+## Risk Disclaimer
+
+> This software is provided strictly for **research, technical analysis, and educational purposes**. Pattern similarity scores, pre-breakout readiness probabilities, and historical backtests are **not** financial or investment advice and do not guarantee future price performance. Equity trading involves substantial risk of loss.

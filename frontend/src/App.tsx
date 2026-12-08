@@ -3,6 +3,7 @@ import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom';
 import { clearSession, getStoredUser, getToken, UserInfo } from './api';
 import LoginPage from './pages/LoginPage';
 import DashboardPage from './pages/DashboardPage';
+import PreBreakoutPage from './pages/PreBreakoutPage';
 import PatternsPage from './pages/PatternsPage';
 import BacktestPage from './pages/BacktestPage';
 import SettingsPage from './pages/SettingsPage';
@@ -24,6 +25,7 @@ export default function App() {
               <strong>AI Pattern Scanner <span style={{ color: 'var(--accent-blue)', fontSize: '0.8rem' }}>React + Rust + PyTorch</span></strong>
               <nav style={{ display: 'flex', gap: '1.25rem', fontSize: '0.875rem' }}>
                 <Link to="/dashboard" style={{ color: 'var(--text-primary)', textDecoration: 'none' }}>Market Scanner</Link>
+                <Link to="/prebreakout" style={{ color: 'var(--text-primary)', textDecoration: 'none' }}>Hidden Pre-Breakout</Link>
                 <Link to="/patterns" style={{ color: 'var(--text-primary)', textDecoration: 'none' }}>Patterns &amp; AI Training</Link>
                 <Link to="/backtest" style={{ color: 'var(--text-primary)', textDecoration: 'none' }}>Backtesting</Link>
                 <Link to="/settings" style={{ color: 'var(--text-primary)', textDecoration: 'none' }}>Providers &amp; Alerts</Link>
@@ -37,12 +39,16 @@ export default function App() {
           <main style={{ maxWidth: 1400, margin: '0 auto', padding: '1.25rem 1.5rem' }}>
             <Routes>
               <Route path="/dashboard" element={<DashboardPage />} />
+              <Route path="/prebreakout" element={<PreBreakoutPage />} />
               <Route path="/patterns" element={<PatternsPage />} />
               <Route path="/backtest" element={<BacktestPage />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="*" element={<Navigate to="/dashboard" replace />} />
             </Routes>
           </main>
+          <footer style={{ maxWidth: 1400, margin: '0 auto', padding: '1rem 1.5rem 2rem', color: 'var(--text-muted)', fontSize: '0.78rem', borderTop: '1px solid var(--border-subtle)' }}>
+            <strong>Risk Disclaimer:</strong> For research and educational use only. Pattern similarity and readiness scores do not constitute financial advice or guarantee future market performance.
+          </footer>
         </>
       ) : (
         <Routes>

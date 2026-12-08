@@ -110,3 +110,18 @@ def test_unauthorized_ml_request_rejected():
     client = TestClient(app)
     resp = client.post("/api/v1/preprocess", json={"image_path": "nonexistent.png"})
     assert resp.status_code == 401
+
+
+def test_ocr_parser_and_market_hours():
+    from datetime import datetime, timezone
+    from app.main import is_nse_market_hours
+    from app.ocr_ingest import parse_header_metadata
+
+    parsed = parse_header_metadata("ROSSTECH • NSE Rossell Techsys Ltd. ₹1,709.80 +139.00 (8.85%) 1D")
+    assert parsed is not None
+    assert parsed["symbol"] == "ROSSTECH"
+    assert parsed["price"] == 1709.80
+    assert parsed["day_change_pct"] == 8.85
+
+    assert is_nse_market_hours(datetime(2026, 12, 8, 5, 0, tzinfo=timezone.utc)) is True   # 10:30 IST Tue
+    assert is_nse_market_hours(datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)) is False # 17:30 IST Tue
