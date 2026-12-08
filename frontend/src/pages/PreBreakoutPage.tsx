@@ -13,6 +13,7 @@ export default function PreBreakoutPage() {
   const [minReadiness, setMinReadiness] = useState(25);
   const [minPrice, setMinPrice] = useState(20);
   const [minVol, setMinVol] = useState(50000);
+  const [strictFourSignal, setStrictFourSignal] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [discovering, setDiscovering] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -112,7 +113,17 @@ export default function PreBreakoutPage() {
   }
 
   const drivers = (report?.hidden_drivers_ranked || []).slice(0, 6);
-  const results = scanData?.results || [];
+  const rawResults = scanData?.results || [];
+  const results = strictFourSignal
+    ? rawResults.filter((r: any) => {
+        const f = r.features || {};
+        const squeeze = f.atr_compression_ratio < 0.85 && f.bb_squeeze_percentile >= 65 && f.base_range_15d_pct < 10;
+        const accum = f.vol_dryup_ratio < 0.75 && f.obv_slope_norm > 0 && f.higher_low_count >= 2;
+        const nearRes = r.dist_to_resistance_pct >= 0.5 && r.dist_to_resistance_pct <= 4.0;
+        const rsPos = f.rs_vs_nifty_20d > 0;
+        return squeeze && accum && nearRes && rsPos;
+      })
+    : rawResults;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -196,6 +207,21 @@ export default function PreBreakoutPage() {
           {scanning ? 'Scanning...' : 'Scan Pre-Breakout Setups'}
         </button>
         <button className="btn btn-ghost" onClick={exportCsv}>Export CSV</button>
+      </div>
+
+      <div className="card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.75rem 1rem' }}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', cursor: 'pointer', fontSize: '0.875rem' }}>
+          <input
+            type="checkbox"
+            checked={strictFourSignal}
+            onChange={(e) => setStrictFourSignal(e.target.checked)}
+            style={{ width: 16, height: 16 }}
+          />
+          <span>
+            <strong>Strict 4-Signal Filter</strong> (ATR &lt;0.85x + BB &ge;65th + Base &lt;10% + Vol Dry-Up &lt;0.75x + OBV &gt;0 + HL &ge;2 + Dist to Res 0.5–4.0% + RS &gt;0%)
+          </span>
+        </label>
+        <span className="badge badge-blue">{results.length} shown</span>
       </div>
 
       {/* Results & Annotated Chart */}
