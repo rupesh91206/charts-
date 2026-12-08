@@ -10,7 +10,7 @@ export default function PreBreakoutPage() {
   const [selected, setSelected] = useState<any | null>(null);
 
   const [exchange, setExchange] = useState('NSE');
-  const [limit, setLimit] = useState(150);
+  const [limit, setLimit] = useState(0);
   const [minReadiness, setMinReadiness] = useState(25);
   const [minPrice, setMinPrice] = useState(20);
   const [minVol, setMinVol] = useState(50000);
