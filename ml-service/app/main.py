@@ -29,6 +29,7 @@ from .prebreakout_scanner import (
     backtest_prebreakout_model,
     matches_strict_four_signals,
     scan_market_prebreakout,
+    send_strict_alerts_via_resend,
 )
 from .upstox_scanner import LIVE_SCAN_PATH, RENDERED_UPSTOX_DIR, fetch_upstox_ltp_batch, get_upstox_universe, _load_upstox_token, run_live_upstox_scan
 
@@ -46,7 +47,10 @@ async def _market_hours_scheduler():
     while True:
         try:
             if is_nse_market_hours():
-                await asyncio.to_thread(scan_market_prebreakout, "NSE", 0, 25.0, 20.0, 50000.0)
+                scan_res = await asyncio.to_thread(scan_market_prebreakout, "NSE", 0, 25.0, 20.0, 50000.0)
+                strict_matches = [c for c in scan_res.get("results", []) if matches_strict_four_signals(c)]
+                if strict_matches:
+                    await asyncio.to_thread(send_strict_alerts_via_resend, strict_matches, False)
         except Exception:
             pass
         await asyncio.sleep(300)  # refresh every 5 minutes during market hours (09:15-15:30 IST)
@@ -271,6 +275,23 @@ def prebreakout_strict_alerts() -> Dict[str, Any]:
             "strict_matches": strict,
         }
     return {"market_open_ist": market_open, "refresh_interval_seconds": 300, "strict_count": 0, "strict_symbols": [], "strict_matches": []}
+
+
+class SendAlertRequest(BaseModel):
+    force: bool = True
+    to_email: Optional[str] = None
+
+
+@app.post("/api/v1/prebreakout/send-alert")
+def prebreakout_send_alert(req: Optional[SendAlertRequest] = None) -> Dict[str, Any]:
+    alerts = prebreakout_strict_alerts()
+    strict_matches = alerts.get("strict_matches", [])
+    force = req.force if req is not None else True
+    to_email = req.to_email if req is not None else None
+    try:
+        return send_strict_alerts_via_resend(strict_matches, force=force, to_email=to_email)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Resend delivery failed: {exc}") from exc
 
 
 @app.get("/api/v1/prebreakout/chart/{filename}")

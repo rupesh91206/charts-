@@ -4,13 +4,15 @@ import json
 import os
 import pickle
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import cv2
+import httpx
 import numpy as np
 import pandas as pd
+from dotenv import dotenv_values
 
 from .prebreakout_discovery import (
     DATA_DIR,
@@ -24,7 +26,10 @@ from .upstox_scanner import _load_upstox_token, get_upstox_universe
 
 PREBREAKOUT_SCAN_PATH = DATA_DIR / "prebreakout_live_scan.json"
 PREBREAKOUT_STRICT_ALERTS_PATH = DATA_DIR / "prebreakout_strict_alerts.json"
+PREBREAKOUT_RESEND_STATE_PATH = DATA_DIR / "prebreakout_resend_state.json"
 PREBREAKOUT_CHARTS_DIR = DATA_DIR / "prebreakout_charts"
+_ROOT_ENV_PATH = Path(__file__).resolve().parent.parent.parent / ".env"
+_IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def matches_strict_four_signals(item: Dict[str, Any]) -> bool:
@@ -225,6 +230,115 @@ def scan_market_prebreakout(
         json.dump(strict_payload, f, indent=2)
 
     return res
+
+
+def _get_resend_config(to_email_override: Optional[str] = None) -> Dict[str, str]:
+    file_env = dotenv_values(_ROOT_ENV_PATH) if _ROOT_ENV_PATH.exists() else {}
+    api_key = (os.getenv("RESEND_API_KEY") or file_env.get("RESEND_API_KEY") or "").strip()
+    from_email = (os.getenv("RESEND_FROM_EMAIL") or file_env.get("RESEND_FROM_EMAIL") or "onboarding@resend.dev").strip()
+    to_email = (to_email_override or os.getenv("ALERT_TO_EMAIL") or file_env.get("ALERT_TO_EMAIL") or "").strip()
+    return {"api_key": api_key, "from_email": from_email, "to_email": to_email}
+
+
+def _load_resend_state() -> Dict[str, Any]:
+    if PREBREAKOUT_RESEND_STATE_PATH.exists():
+        try:
+            with open(PREBREAKOUT_RESEND_STATE_PATH, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {"date_ist": "", "notified_symbols": []}
+
+
+def _save_resend_state(state: Dict[str, Any]) -> None:
+    PREBREAKOUT_RESEND_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(PREBREAKOUT_RESEND_STATE_PATH, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2)
+
+
+def send_strict_alerts_via_resend(
+    strict_matches: List[Dict[str, Any]],
+    force: bool = False,
+    to_email: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Send strict 4-signal pre-breakout stock alerts via Resend API, deduplicating per IST day."""
+    if not strict_matches:
+        return {"sent": False, "reason": "No strict 4-signal matches to send.", "symbols": []}
+
+    cfg = _get_resend_config(to_email_override=to_email)
+    if not cfg["api_key"]:
+        return {"sent": False, "reason": "RESEND_API_KEY is not configured in .env.", "symbols": []}
+    if not cfg["to_email"]:
+        return {"sent": False, "reason": "ALERT_TO_EMAIL is not configured in .env.", "symbols": []}
+
+    today_ist = datetime.now(timezone.utc).astimezone(_IST).strftime("%Y-%m-%d")
+    state = _load_resend_state()
+    already_sent = set(state.get("notified_symbols", [])) if state.get("date_ist") == today_ist else set()
+
+    to_notify = strict_matches if force else [m for m in strict_matches if m.get("symbol") not in already_sent]
+    if not to_notify:
+        return {
+            "sent": False,
+            "reason": "All current strict 4-signal stocks were already emailed today.",
+            "symbols": [],
+        }
+
+    symbols = [m["symbol"] for m in to_notify]
+    now_ist_str = datetime.now(timezone.utc).astimezone(_IST).strftime("%d %b %Y, %I:%M %p IST")
+    subject = f"Pre-Breakout Strict 4-Signal Alert ({len(symbols)}): {', '.join(symbols[:5])}"
+    if len(symbols) > 5:
+        subject += f" +{len(symbols) - 5} more"
+
+    rows_html = []
+    lines_txt = [f"Strict 4-Signal Pre-Breakout Matches ({now_ist_str}):", ""]
+    for m in to_notify:
+        drivers = ", ".join(m.get("triggered_drivers", []))
+        rows_html.append(
+            f"<tr>"
+            f"<td style='padding:8px 12px;border-bottom:1px solid #e2e8f0;'><b>{m['symbol']}</b><br>"
+            f"<span style='color:#64748b;font-size:12px;'>{m.get('company_name', '')}</span></td>"
+            f"<td style='padding:8px 12px;border-bottom:1px solid #e2e8f0;'>&#8377;{m.get('price', '')}</td>"
+            f"<td style='padding:8px 12px;border-bottom:1px solid #e2e8f0;'><b>{m.get('setup_readiness_score', '')}%</b></td>"
+            f"<td style='padding:8px 12px;border-bottom:1px solid #e2e8f0;'>&#8377;{m.get('resistance_level', '')}</td>"
+            f"<td style='padding:8px 12px;border-bottom:1px solid #e2e8f0;'>{m.get('dist_to_resistance_pct', '')}%</td>"
+            f"<td style='padding:8px 12px;border-bottom:1px solid #e2e8f0;font-size:12px;'>{drivers}</td>"
+            f"</tr>"
+        )
+        lines_txt.append(
+            f"- {m['symbol']} | Price: Rs.{m.get('price', '')} | Readiness: {m.get('setup_readiness_score', '')}% | "
+            f"Res: Rs.{m.get('resistance_level', '')} ({m.get('dist_to_resistance_pct', '')}%) | {drivers}"
+        )
+
+    html = (
+        f"<div style='font-family:Inter,Arial,sans-serif;color:#0f172a;max-width:760px;'>"
+        f"<h2 style='margin:0 0 6px;'>Strict 4-Signal Pre-Breakout Alert</h2>"
+        f"<p style='margin:0 0 14px;color:#475569;font-size:14px;'>Scanned at {now_ist_str} &middot; {len(symbols)} match(es)</p>"
+        f"<table style='width:100%;border-collapse:collapse;border:1px solid #e2e8f0;font-size:14px;'>"
+        f"<thead><tr style='background:#f8fafc;text-align:left;color:#475569;font-size:12px;'>"
+        f"<th style='padding:8px 12px;'>SYMBOL</th><th style='padding:8px 12px;'>PRICE</th>"
+        f"<th style='padding:8px 12px;'>READINESS</th><th style='padding:8px 12px;'>RESISTANCE</th>"
+        f"<th style='padding:8px 12px;'>DIST TO RES</th><th style='padding:8px 12px;'>DRIVERS</th>"
+        f"</tr></thead><tbody>{''.join(rows_html)}</tbody></table></div>"
+    )
+
+    resp = httpx.post(
+        "https://api.resend.com/emails",
+        headers={"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"},
+        json={
+            "from": cfg["from_email"],
+            "to": [e.strip() for e in cfg["to_email"].split(",") if e.strip()],
+            "subject": subject,
+            "html": html,
+            "text": "\n".join(lines_txt),
+        },
+        timeout=15.0,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Resend API error {resp.status_code}: {resp.text}")
+
+    updated = sorted(already_sent.union(symbols))
+    _save_resend_state({"date_ist": today_ist, "notified_symbols": updated, "last_sent_at": datetime.now(timezone.utc).isoformat()})
+    return {"sent": True, "symbols": symbols, "count": len(symbols), "resend_response": resp.json()}
 
 
 def backtest_prebreakout_model(

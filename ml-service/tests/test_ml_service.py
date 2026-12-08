@@ -125,3 +125,57 @@ def test_ocr_parser_and_market_hours():
 
     assert is_nse_market_hours(datetime(2026, 12, 8, 5, 0, tzinfo=timezone.utc)) is True   # 10:30 IST Tue
     assert is_nse_market_hours(datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)) is False # 17:30 IST Tue
+
+
+def test_send_strict_alerts_via_resend(tmp_path: Path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+    from app import prebreakout_scanner as ps
+
+    monkeypatch.setattr(ps, "PREBREAKOUT_RESEND_STATE_PATH", tmp_path / "resend_state.json")
+    monkeypatch.setattr(ps, "PREBREAKOUT_STRICT_ALERTS_PATH", tmp_path / "strict_alerts.json")
+
+    sample = [
+        {
+            "symbol": "DELHIVERY",
+            "company_name": "DELHIVERY LIMITED",
+            "price": 463.9,
+            "setup_readiness_score": 25.8,
+            "resistance_level": 470.8,
+            "dist_to_resistance_pct": 1.49,
+            "triggered_drivers": ["ATR Squeeze (0.80x)", "BB Squeeze (100th pct)"],
+        }
+    ]
+    (tmp_path / "strict_alerts.json").write_text(json.dumps({"strict_matches": sample}), encoding="utf-8")
+
+    # Missing credentials returns sent=False cleanly
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    monkeypatch.delenv("ALERT_TO_EMAIL", raising=False)
+    monkeypatch.setattr(ps, "_ROOT_ENV_PATH", tmp_path / ".env.missing")
+    res_missing = ps.send_strict_alerts_via_resend(sample)
+    assert res_missing["sent"] is False
+    assert "RESEND_API_KEY" in res_missing["reason"]
+
+    # Configured credentials sends via Resend and deduplicates on repeat
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_12345")
+    monkeypatch.setenv("ALERT_TO_EMAIL", "trader@example.com")
+    mock_resp = MagicMock(status_code=200)
+    mock_resp.json.return_value = {"id": "email_123"}
+    mock_post = MagicMock(return_value=mock_resp)
+    monkeypatch.setattr(ps.httpx, "post", mock_post)
+
+    res1 = ps.send_strict_alerts_via_resend(sample, force=False)
+    assert res1["sent"] is True
+    assert res1["symbols"] == ["DELHIVERY"]
+    assert mock_post.call_count == 1
+    assert mock_post.call_args[0][0] == "https://api.resend.com/emails"
+
+    res2 = ps.send_strict_alerts_via_resend(sample, force=False)
+    assert res2["sent"] is False
+    assert "already emailed" in res2["reason"]
+
+    client = TestClient(app)
+    res_ep = client.post("/api/v1/prebreakout/send-alert", json={"force": True})
+    assert res_ep.status_code == 200
+    assert res_ep.json()["sent"] is True
+    assert mock_post.call_count == 2
