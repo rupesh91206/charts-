@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
 
+os.environ.setdefault("ML_SERVICE_API_KEY", "test-ml-secret-key")
+
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient

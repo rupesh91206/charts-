@@ -656,12 +656,12 @@ async fn start_scan(
     }
 
     let tf = req.timeframe.unwrap_or_else(|| pat.get("timeframe"));
-    let scope = req.exchange_scope.unwrap_or_else(|| "ALL".into());
-    let min_sim = req.min_similarity_threshold.unwrap_or(70.0);
+    let scope = req.exchange_scope.unwrap_or_else(|| "NSE".into());
+    let min_sim = req.min_similarity_threshold.unwrap_or(60.0);
 
     let row = sqlx::query(
-        "INSERT INTO scan_jobs (user_id, pattern_id, model_version_id, timeframe, exchange_scope, min_similarity_threshold, status, total_stocks)
-         VALUES ($1, $2, $3, $4, $5, $6, 'PENDING', $7) RETURNING id, created_at"
+        "INSERT INTO scan_jobs (user_id, pattern_id, model_version_id, timeframe, exchange_scope, min_similarity_threshold, status, total_stocks, started_at)
+         VALUES ($1, $2, $3, $4, $5, $6, 'RUNNING', $7, NOW()) RETURNING id, created_at"
     )
     .bind(user.id)
     .bind(req.pattern_id)
@@ -672,20 +672,71 @@ async fn start_scan(
     .bind(total as i32)
     .fetch_one(&st.db)
     .await?;
+    let job_id: Uuid = row.get("id");
 
-    Ok(Json(json!({
-        "id": row.get::<Uuid, _>("id"),
-        "patternId": req.pattern_id,
-        "timeframe": tf,
-        "exchangeScope": scope,
-        "minSimilarityThreshold": min_sim,
-        "status": "PENDING",
-        "totalStocks": total,
-        "scannedStocks": 0,
-        "matchedStocks": 0,
-        "highSimilarityMatches": 0,
-        "createdAt": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
-    })))
+    // Delegate actual OHLCV fetch + Siamese scoring to ml-service
+    let ml_resp = st
+        .http
+        .post(format!("{}/api/v1/upstox/scan", st.config.ml_service_url))
+        .header("X-ML-API-KEY", &st.config.ml_service_api_key)
+        .json(&json!({
+            "exchange": scope,
+            "timeframe": tf,
+            "limit": 100,
+            "min_similarity": min_sim
+        }))
+        .send()
+        .await;
+
+    match ml_resp {
+        Ok(resp) if resp.status().is_success() => {
+            let body: Value = resp.json().await.map_err(|e| ApiError::internal(e.to_string()))?;
+            let scanned = body["scanned_stocks"].as_i64().unwrap_or(0) as i32;
+            let matched = body["matched_stocks"].as_i64().unwrap_or(0) as i32;
+            let high_sim = body["high_similarity_matches"].as_i64().unwrap_or(0) as i32;
+
+            sqlx::query("UPDATE scan_jobs SET status = 'COMPLETED', scanned_stocks = $1, matched_stocks = $2, high_similarity_matches = $3, completed_at = NOW() WHERE id = $4")
+                .bind(scanned)
+                .bind(matched)
+                .bind(high_sim)
+                .bind(job_id)
+                .execute(&st.db)
+                .await?;
+
+            Ok(Json(json!({
+                "id": job_id,
+                "patternId": req.pattern_id,
+                "timeframe": tf,
+                "exchangeScope": scope,
+                "minSimilarityThreshold": min_sim,
+                "status": "COMPLETED",
+                "totalStocks": total,
+                "scannedStocks": scanned,
+                "matchedStocks": matched,
+                "highSimilarityMatches": high_sim,
+                "results": body["results"],
+                "createdAt": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+            })))
+        }
+        Ok(resp) => {
+            let msg = format!("ml-service scan returned HTTP {}", resp.status());
+            sqlx::query("UPDATE scan_jobs SET status = 'FAILED', error_message = $1, completed_at = NOW() WHERE id = $2")
+                .bind(&msg)
+                .bind(job_id)
+                .execute(&st.db)
+                .await?;
+            Err(ApiError::unavailable(msg))
+        }
+        Err(e) => {
+            let msg = format!("ml-service unreachable: {e}");
+            sqlx::query("UPDATE scan_jobs SET status = 'FAILED', error_message = $1, completed_at = NOW() WHERE id = $2")
+                .bind(&msg)
+                .bind(job_id)
+                .execute(&st.db)
+                .await?;
+            Err(ApiError::unavailable(msg))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -804,17 +855,56 @@ async fn run_backtest(
 ) -> Result<Json<Value>, ApiError> {
     let tf = req.timeframe.unwrap_or_else(|| "1d".into());
     let bench = req.benchmark_symbol.unwrap_or_else(|| "^NSEI".into());
+    let min_sim = req.min_similarity_threshold.unwrap_or(60.0);
+    let cost_bps = req.transaction_cost_bps.unwrap_or(10.0);
+    let slip_bps = req.slippage_bps.unwrap_or(5.0);
+
+    let ml_resp = st
+        .http
+        .post(format!(
+            "{}/api/v1/prebreakout/backtest?min_readiness={}&transaction_cost_bps={}&slippage_bps={}",
+            st.config.ml_service_url, min_sim, cost_bps, slip_bps
+        ))
+        .header("X-ML-API-KEY", &st.config.ml_service_api_key)
+        .send()
+        .await
+        .map_err(|e| ApiError::unavailable(format!("ml-service unreachable for backtest: {e}")))?
+        .json::<Value>()
+        .await
+        .map_err(|e| ApiError::internal(format!("Invalid backtest response from ml-service: {e}")))?;
+
+    let total = ml_resp["total_signals"].as_i64().unwrap_or(0) as i32;
+    let r1 = ml_resp["avg_return_1d"].as_f64();
+    let r3 = ml_resp["avg_return_3d"].as_f64();
+    let r5 = ml_resp["avg_return_5d"].as_f64();
+    let r10 = ml_resp["avg_return_10d"].as_f64();
+    let mfe = ml_resp["avg_mfe"].as_f64();
+    let mae = ml_resp["avg_mae"].as_f64();
+    let win5 = ml_resp["win_rate_5d"].as_f64();
+    let fp = ml_resp["false_positive_rate"].as_f64();
+    let trades = ml_resp["trades"].clone();
+
     let row = sqlx::query(
-        "INSERT INTO backtest_results (user_id, pattern_id, timeframe, benchmark_symbol, min_similarity_threshold, transaction_cost_bps, slippage_bps, total_detections, detailed_trades)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 0, '[]'::jsonb) RETURNING id, created_at"
+        "INSERT INTO backtest_results (user_id, pattern_id, timeframe, benchmark_symbol, min_similarity_threshold, transaction_cost_bps, slippage_bps, total_detections, avg_return_1d, avg_return_3d, avg_return_5d, avg_return_10d, avg_mfe, avg_mae, win_rate_5d, false_positive_rate, detailed_trades)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id, created_at"
     )
     .bind(user.id)
     .bind(req.pattern_id)
     .bind(&tf)
     .bind(&bench)
-    .bind(req.min_similarity_threshold.unwrap_or(75.0))
-    .bind(req.transaction_cost_bps.unwrap_or(10.0))
-    .bind(req.slippage_bps.unwrap_or(5.0))
+    .bind(min_sim)
+    .bind(cost_bps)
+    .bind(slip_bps)
+    .bind(total)
+    .bind(r1)
+    .bind(r3)
+    .bind(r5)
+    .bind(r10)
+    .bind(mfe)
+    .bind(mae)
+    .bind(win5)
+    .bind(fp)
+    .bind(&trades)
     .fetch_one(&st.db)
     .await?;
 
@@ -823,8 +913,16 @@ async fn run_backtest(
         "patternId": req.pattern_id,
         "timeframe": tf,
         "benchmarkSymbol": bench,
-        "totalDetections": 0,
-        "detailedTrades": [],
+        "totalDetections": total,
+        "avgReturn1d": r1,
+        "avgReturn3d": r3,
+        "avgReturn5d": r5,
+        "avgReturn10d": r10,
+        "avgMfe": mfe,
+        "avgMae": mae,
+        "winRate5d": win5,
+        "falsePositiveRate": fp,
+        "detailedTrades": trades,
         "createdAt": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
     })))
 }
