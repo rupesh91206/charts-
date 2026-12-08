@@ -14,7 +14,8 @@ export default function PreBreakoutPage() {
   const [minReadiness, setMinReadiness] = useState(25);
   const [minPrice, setMinPrice] = useState(20);
   const [minVol, setMinVol] = useState(50000);
-  const [strictFourSignal, setStrictFourSignal] = useState(false);
+  const [strictFourSignal, setStrictFourSignal] = useState(true);
+  const [marketOpenIst, setMarketOpenIst] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [discovering, setDiscovering] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -29,6 +30,7 @@ export default function PreBreakoutPage() {
       if (scanRes.ok) {
         const sd = await scanRes.json();
         setScanData(sd);
+        setMarketOpenIst(Boolean(sd.market_open_ist));
         if (sd.results?.length > 0 && !selected) setSelected(sd.results[0]);
       }
     } catch {}
@@ -36,6 +38,10 @@ export default function PreBreakoutPage() {
 
   useEffect(() => {
     loadAll();
+    const timer = setInterval(() => {
+      loadAll();
+    }, 300_000); // Auto-refresh every 5 minutes
+    return () => clearInterval(timer);
   }, []);
 
   async function runDiscovery() {
@@ -214,7 +220,7 @@ export default function PreBreakoutPage() {
         <button className="btn btn-ghost" onClick={exportCsv}>Export CSV</button>
       </div>
 
-      <div className="card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.75rem 1rem' }}>
+      <div className="card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', padding: '0.75rem 1rem' }}>
         <label style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', cursor: 'pointer', fontSize: '0.875rem' }}>
           <input
             type="checkbox"
@@ -226,7 +232,12 @@ export default function PreBreakoutPage() {
             <strong>Strict 4-Signal Filter</strong> (ATR &lt;0.85x + BB &ge;65th + Base &lt;10% + Vol Dry-Up &lt;0.75x + OBV &gt;0 + HL &ge;2 + Dist to Res 0.5–4.0% + RS &gt;0%)
           </span>
         </label>
-        <span className="badge badge-blue">{results.length} shown</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <span className={`badge ${marketOpenIst ? 'badge-green' : 'badge-gray'}`}>
+            {marketOpenIst ? 'Market Open (IST) · Auto-scan 5m' : 'Market Closed · Auto-scan at 09:15 IST'}
+          </span>
+          <span className="badge badge-blue">{results.length} shown</span>
+        </div>
       </div>
 
       {/* Results & Annotated Chart */}

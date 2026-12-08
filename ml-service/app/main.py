@@ -25,7 +25,9 @@ from .prebreakout_discovery import DISCOVERY_REPORT_PATH, run_prebreakout_discov
 from .prebreakout_scanner import (
     PREBREAKOUT_CHARTS_DIR,
     PREBREAKOUT_SCAN_PATH,
+    PREBREAKOUT_STRICT_ALERTS_PATH,
     backtest_prebreakout_model,
+    matches_strict_four_signals,
     scan_market_prebreakout,
 )
 from .upstox_scanner import LIVE_SCAN_PATH, RENDERED_UPSTOX_DIR, fetch_upstox_ltp_batch, get_upstox_universe, _load_upstox_token, run_live_upstox_scan
@@ -44,10 +46,10 @@ async def _market_hours_scheduler():
     while True:
         try:
             if is_nse_market_hours():
-                await asyncio.to_thread(run_live_upstox_scan, "NSE", "1d", 100, 50.0)
+                await asyncio.to_thread(scan_market_prebreakout, "NSE", 0, 25.0, 20.0, 50000.0)
         except Exception:
             pass
-        await asyncio.sleep(900)  # every 15 minutes during market hours
+        await asyncio.sleep(300)  # refresh every 5 minutes during market hours (09:15-15:30 IST)
 
 
 @asynccontextmanager
@@ -240,9 +242,35 @@ def prebreakout_scan(req: PreBreakoutScanRequest) -> Dict[str, Any]:
 @app.get("/api/v1/prebreakout/latest-scan")
 def prebreakout_latest_scan() -> Dict[str, Any]:
     if not PREBREAKOUT_SCAN_PATH.exists():
-        return {"provider": "UPSTOX", "scanned_stocks": 0, "matched_count": 0, "results": []}
+        return {"provider": "UPSTOX", "scanned_stocks": 0, "matched_count": 0, "market_open_ist": is_nse_market_hours(), "results": []}
     with open(PREBREAKOUT_SCAN_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
+        data = json.load(f)
+    data["market_open_ist"] = is_nse_market_hours()
+    return data
+
+
+@app.get("/api/v1/prebreakout/strict-alerts")
+def prebreakout_strict_alerts() -> Dict[str, Any]:
+    market_open = is_nse_market_hours()
+    if PREBREAKOUT_STRICT_ALERTS_PATH.exists():
+        with open(PREBREAKOUT_STRICT_ALERTS_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        data["market_open_ist"] = market_open
+        data["refresh_interval_seconds"] = 300
+        return data
+    if PREBREAKOUT_SCAN_PATH.exists():
+        with open(PREBREAKOUT_SCAN_PATH, "r", encoding="utf-8") as f:
+            scan = json.load(f)
+        strict = [c for c in scan.get("results", []) if matches_strict_four_signals(c)]
+        return {
+            "market_open_ist": market_open,
+            "refresh_interval_seconds": 300,
+            "scanned_at": scan.get("scanned_at"),
+            "strict_count": len(strict),
+            "strict_symbols": [c["symbol"] for c in strict],
+            "strict_matches": strict,
+        }
+    return {"market_open_ist": market_open, "refresh_interval_seconds": 300, "strict_count": 0, "strict_symbols": [], "strict_matches": []}
 
 
 @app.get("/api/v1/prebreakout/chart/{filename}")

@@ -23,7 +23,18 @@ from .prebreakout_discovery import (
 from .upstox_scanner import _load_upstox_token, get_upstox_universe
 
 PREBREAKOUT_SCAN_PATH = DATA_DIR / "prebreakout_live_scan.json"
+PREBREAKOUT_STRICT_ALERTS_PATH = DATA_DIR / "prebreakout_strict_alerts.json"
 PREBREAKOUT_CHARTS_DIR = DATA_DIR / "prebreakout_charts"
+
+
+def matches_strict_four_signals(item: Dict[str, Any]) -> bool:
+    f = item.get("features", {})
+    squeeze = f.get("atr_compression_ratio", 99) < 0.85 and f.get("bb_squeeze_percentile", 0) >= 65 and f.get("base_range_15d_pct", 99) < 10
+    accum = f.get("vol_dryup_ratio", 99) < 0.75 and f.get("obv_slope_norm", -1) > 0 and f.get("higher_low_count", 0) >= 2
+    dist = item.get("dist_to_resistance_pct", 99)
+    near_res = 0.5 <= dist <= 4.0
+    rs_pos = f.get("rs_vs_nifty_20d", -99) > 0
+    return bool(squeeze and accum and near_res and rs_pos)
 
 
 def render_annotated_prebreakout_chart(df: pd.DataFrame, output_path: str, width: int = 720, height: int = 440) -> None:
@@ -200,6 +211,19 @@ def scan_market_prebreakout(
     }
     with open(PREBREAKOUT_SCAN_PATH, "w", encoding="utf-8") as f:
         json.dump(res, f, indent=2)
+
+    strict_matches = [c for c in candidates if matches_strict_four_signals(c)]
+    strict_payload = {
+        "scanned_at": res["scanned_at"],
+        "universe_total": res["universe_total"],
+        "scanned_stocks": res["scanned_stocks"],
+        "strict_count": len(strict_matches),
+        "strict_symbols": [c["symbol"] for c in strict_matches],
+        "strict_matches": strict_matches,
+    }
+    with open(PREBREAKOUT_STRICT_ALERTS_PATH, "w", encoding="utf-8") as f:
+        json.dump(strict_payload, f, indent=2)
+
     return res
 
 
