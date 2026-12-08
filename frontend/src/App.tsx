@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import { clearSession, getStoredUser, getToken, UserInfo } from './api';
 import LoginPage from './pages/LoginPage';
 import DashboardPage from './pages/DashboardPage';
@@ -20,23 +20,31 @@ export default function App() {
     <BrowserRouter>
       {user ? (
         <>
-          <header style={{ background: 'var(--bg-card)', borderBottom: '1px solid var(--border-subtle)', padding: '0.75rem 1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <header style={{ background: '#ffffff', borderBottom: '1px solid var(--border-subtle)', padding: '0.7rem 1.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', position: 'sticky', top: 0, zIndex: 20 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '2rem' }}>
-              <strong>AI Pattern Scanner <span style={{ color: 'var(--accent-blue)', fontSize: '0.8rem' }}>React + Rust + PyTorch</span></strong>
-              <nav style={{ display: 'flex', gap: '1.25rem', fontSize: '0.875rem' }}>
-                <Link to="/dashboard" style={{ color: 'var(--text-primary)', textDecoration: 'none' }}>Market Scanner</Link>
-                <Link to="/prebreakout" style={{ color: 'var(--text-primary)', textDecoration: 'none' }}>Hidden Pre-Breakout</Link>
-                <Link to="/patterns" style={{ color: 'var(--text-primary)', textDecoration: 'none' }}>Patterns &amp; AI Training</Link>
-                <Link to="/backtest" style={{ color: 'var(--text-primary)', textDecoration: 'none' }}>Backtesting</Link>
-                <Link to="/settings" style={{ color: 'var(--text-primary)', textDecoration: 'none' }}>Providers &amp; Alerts</Link>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                <div style={{ width: 32, height: 32, borderRadius: 8, background: 'var(--accent-blue)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '0.95rem' }}>
+                  &#9641;
+                </div>
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: '0.95rem', lineHeight: 1.2 }}>AI Pattern Scanner</div>
+                  <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>React + Rust + PyTorch</div>
+                </div>
+              </div>
+              <nav style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                <NavLink to="/dashboard" className={({ isActive }) => `nav-pill ${isActive ? 'active' : ''}`}>Market Scanner</NavLink>
+                <NavLink to="/prebreakout" className={({ isActive }) => `nav-pill ${isActive ? 'active' : ''}`}>Hidden Pre-Breakout</NavLink>
+                <NavLink to="/patterns" className={({ isActive }) => `nav-pill ${isActive ? 'active' : ''}`}>Patterns &amp; AI Training</NavLink>
+                <NavLink to="/backtest" className={({ isActive }) => `nav-pill ${isActive ? 'active' : ''}`}>Backtesting</NavLink>
+                <NavLink to="/settings" className={({ isActive }) => `nav-pill ${isActive ? 'active' : ''}`}>Providers &amp; Alerts</NavLink>
               </nav>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-              <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>{user.username}</span>
-              <button className="btn btn-ghost" style={{ padding: '0.35rem 0.75rem', fontSize: '0.8rem' }} onClick={logout}>Logout</button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
+              <span style={{ fontSize: '0.84rem', color: 'var(--text-muted)', fontWeight: 500 }}>{user.username}</span>
+              <button className="btn btn-ghost" style={{ padding: '0.38rem 0.85rem', fontSize: '0.82rem' }} onClick={logout}>Logout</button>
             </div>
           </header>
-          <main style={{ maxWidth: 1400, margin: '0 auto', padding: '1.25rem 1.5rem' }}>
+          <main style={{ maxWidth: 1380, margin: '0 auto', padding: '1.5rem 1.75rem' }}>
             <Routes>
               <Route path="/dashboard" element={<DashboardPage />} />
               <Route path="/prebreakout" element={<PreBreakoutPage />} />
@@ -46,7 +54,7 @@ export default function App() {
               <Route path="*" element={<Navigate to="/dashboard" replace />} />
             </Routes>
           </main>
-          <footer style={{ maxWidth: 1400, margin: '0 auto', padding: '1rem 1.5rem 2rem', color: 'var(--text-muted)', fontSize: '0.78rem', borderTop: '1px solid var(--border-subtle)' }}>
+          <footer style={{ maxWidth: 1380, margin: '0 auto', padding: '1rem 1.75rem 2rem', color: 'var(--text-muted)', fontSize: '0.78rem', borderTop: '1px solid var(--border-subtle)' }}>
             <strong>Risk Disclaimer:</strong> For research and educational use only. Pattern similarity and readiness scores do not constitute financial advice or guarantee future market performance.
           </footer>
         </>
