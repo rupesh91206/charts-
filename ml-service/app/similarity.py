@@ -18,10 +18,11 @@ def render_ohlcv_chart_image(
     output_path: Optional[str] = None,
     width: int = 640,
     height: int = 420,
+    include_ma: bool = False,
 ) -> np.ndarray:
     """
-    Renders OHLCV bars into a crisp BGR candlestick + MA20/MA50 + Volume chart image.
-    Returns the BGR numpy array and optionally writes to output_path.
+    Renders OHLCV bars into a crisp BGR candlestick + Volume chart image.
+    Uses identical styling (no MA20/MA50 overlay by default) for both training and scanning.
     """
     if len(bars) < 5:
         raise ValueError("At least 5 OHLCV bars are required to render a chart.")
@@ -63,10 +64,16 @@ def render_ohlcv_chart_image(
         gy = int(price_top + frac * (price_bottom - price_top))
         cv2.line(canvas, (left_pad, gy), (width - right_pad, gy), (38, 44, 56), 1)
 
-    # Moving averages (MA20 & MA50)
-    s_close = pd.Series(closes)
-    ma20 = s_close.rolling(min(20, n), min_periods=1).mean().values
-    ma50 = s_close.rolling(min(50, n), min_periods=1).mean().values
+    # Optional Moving Averages (disabled by default to match raw candlestick training style)
+    if include_ma:
+        s_close = pd.Series(closes)
+        ma20 = s_close.rolling(min(20, n), min_periods=1).mean().values
+        ma50 = s_close.rolling(min(50, n), min_periods=1).mean().values
+        pts20 = [(int(left_pad + (i + 0.5) * step), y_price(ma20[i])) for i in range(n)]
+        pts50 = [(int(left_pad + (i + 0.5) * step), y_price(ma50[i])) for i in range(n)]
+        for i in range(1, n):
+            cv2.line(canvas, pts20[i - 1], pts20[i], (230, 190, 60), 1, cv2.LINE_AA)
+            cv2.line(canvas, pts50[i - 1], pts50[i], (60, 175, 245), 1, cv2.LINE_AA)
 
     # Draw candles & volume bars
     for i in range(n):
@@ -91,13 +98,6 @@ def render_ohlcv_chart_image(
         # Volume bar
         vh = int((vols[i] / v_max) * (vol_bottom - vol_top))
         cv2.rectangle(canvas, (cx - body_w // 2, vol_bottom - vh), (cx + body_w // 2, vol_bottom), color, -1)
-
-    # Draw MA20 (cyan) and MA50 (amber)
-    pts20 = [(int(left_pad + (i + 0.5) * step), y_price(ma20[i])) for i in range(n)]
-    pts50 = [(int(left_pad + (i + 0.5) * step), y_price(ma50[i])) for i in range(n)]
-    for i in range(1, n):
-        cv2.line(canvas, pts20[i - 1], pts20[i], (230, 190, 60), 1, cv2.LINE_AA)
-        cv2.line(canvas, pts50[i - 1], pts50[i], (60, 175, 245), 1, cv2.LINE_AA)
 
     if output_path:
         Path(os.path.dirname(output_path)).mkdir(parents=True, exist_ok=True)

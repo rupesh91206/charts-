@@ -157,6 +157,8 @@ def train_pattern_model(
     epochs: int = 15,
     learning_rate: float = 5e-4,
     device_str: str = "cpu",
+    val_positive_paths: List[str] | None = None,
+    val_negative_paths: List[str] | None = None,
 ) -> Dict[str, Any]:
     if len(positive_paths) < 2:
         raise ValueError("At least 2 positive reference images are required for training.")
@@ -169,20 +171,26 @@ def train_pattern_model(
     pos_tensors = [preprocess_for_tensor(p) for p in positive_paths]
     neg_tensors = [preprocess_for_tensor(p) for p in negative_paths]
 
-    # Split validation set (20% of each class, at least 1 each if >=2)
-    def split_class(arr: List[np.ndarray]) -> Tuple[List[np.ndarray], List[np.ndarray]]:
-        idx = np.arange(len(arr))
-        rng.shuffle(idx)
-        n_val = max(1, int(round(len(arr) * 0.2))) if len(arr) >= 2 else 0
-        val_idx = set(idx[:n_val].tolist())
-        train = [arr[i] for i in range(len(arr)) if i not in val_idx]
-        val = [arr[i] for i in range(len(arr)) if i in val_idx]
-        if not train:
-            train = val[:]
-        return train, val
+    if val_positive_paths is not None and val_negative_paths is not None:
+        pos_train = pos_tensors
+        neg_train = neg_tensors
+        pos_val = [preprocess_for_tensor(p) for p in val_positive_paths]
+        neg_val = [preprocess_for_tensor(p) for p in val_negative_paths]
+    else:
+        # Fallback split when caller does not supply explicit symbol/date holdout
+        def split_class(arr: List[np.ndarray]) -> Tuple[List[np.ndarray], List[np.ndarray]]:
+            idx = np.arange(len(arr))
+            rng.shuffle(idx)
+            n_val = max(1, int(round(len(arr) * 0.2))) if len(arr) >= 2 else 0
+            val_idx = set(idx[:n_val].tolist())
+            train = [arr[i] for i in range(len(arr)) if i not in val_idx]
+            val = [arr[i] for i in range(len(arr)) if i in val_idx]
+            if not train:
+                train = val[:]
+            return train, val
 
-    pos_train, pos_val = split_class(pos_tensors)
-    neg_train, neg_val = split_class(neg_tensors)
+        pos_train, pos_val = split_class(pos_tensors)
+        neg_train, neg_val = split_class(neg_tensors)
 
     # Augment training set so small datasets (e.g. 10-20 images) train stably
     aug_x, aug_y = [], []
@@ -264,6 +272,11 @@ def train_pattern_model(
     pos_scores = [float(s) for s, y in zip(raw_val_scores, val_y) if y == 1]
     fp_rate = float(np.mean([s >= 0.70 for s in neg_scores])) if neg_scores else 0.0
 
+    # Precision@10 (or Precision@min(10, len(val_y))) on held-out set
+    top_k = min(10, len(raw_val_scores))
+    top_idx = np.argsort(raw_val_scores)[::-1][:top_k]
+    precision_at_10 = float(np.mean([val_y[i] for i in top_idx])) if top_k > 0 else 0.0
+
     calibration = {
         "pos_mean": round(float(np.mean(pos_scores)) if pos_scores else 0.8, 4),
         "neg_mean": round(float(np.mean(neg_scores)) if neg_scores else 0.35, 4),
@@ -290,6 +303,7 @@ def train_pattern_model(
         "validation_accuracy": round(acc, 4),
         "validation_f1": round(f1, 4),
         "validation_auc": round(auc, 4),
+        "precision_at_10": round(precision_at_10, 4),
         "false_positive_rate": round(fp_rate, 4),
         "training_history": history,
     }
