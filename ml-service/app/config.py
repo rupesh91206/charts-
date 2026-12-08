@@ -1,6 +1,12 @@
+import os
 from pathlib import Path
+from dotenv import load_dotenv
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_ROOT_ENV = Path(__file__).resolve().parent.parent.parent / ".env"
+if not os.getenv("ML_SERVICE_API_KEY") and _ROOT_ENV.exists():
+    load_dotenv(_ROOT_ENV, override=True)
 
 
 class Settings(BaseSettings):
@@ -10,10 +16,7 @@ class Settings(BaseSettings):
     device: str = "cpu"
 
     model_config = SettingsConfigDict(
-        env_file=(
-            str(Path(__file__).resolve().parent.parent.parent / ".env"),
-            ".env",
-        ),
+        env_file=str(_ROOT_ENV),
         extra="ignore",
         protected_namespaces=("settings_",),
     )
